@@ -2,7 +2,7 @@
 local KEY_SYSTEM_ENABLED = true
 local GET_KEY_LINK = "https://direct-link.net/11400636/tyIf8u1I4Lsc"
 local RAW_KEY_URL = "https://gist.githubusercontent.com/maks0nus/42573423b88ec357b9f6cf15d703ae90/raw/8ec5b2fa1faabf798f2391be44032eb2dd0a8b38/gistfile1.txt"
-local FALLBACK_KEY = "autofarmnewyear26PolyLoot"
+local FALLBACK_KEY = "autofarmnewyear2PolyLoot"
 local SAVED_KEY_FILE = "xmas_dungeon_saved_key.txt" -- Имя файла сохранения (менять не нужно)
 
 if KEY_SYSTEM_ENABLED then
