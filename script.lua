@@ -205,22 +205,20 @@ local NUTCRACKER_HEIGHT_OFFSET = 5  -- Фиксированная высота �
 -- Тайминги и параметры боя
 local HOLD_DURATION = 60            -- Максимальное время боя с одним мобом/боссом
 local LOOT_DELAY = 0.5              -- Время сбора лута после смерти (сек)
-local WAYPOINT_WAIT_TIME = 3.5      -- Ожидание спавна волны на обычной точке (сек)
-local LAST_WAYPOINT_WAIT_TIME = 8   -- Ожидание на последней точке
+local WAYPOINT_WAIT_TIME = 3.5      -- (не используется) раньше: ожидание на точке
+local LAST_WAYPOINT_WAIT_TIME = 8   -- (не используется)
+local RC = { fallback = 0, cache = {}, at = 0, adv = 0 }  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
 local ABILITY_INTERVAL = 1.05       -- Интервал нажатия способности Q в бою (сек)
 local SAVE_FILE_NAME = "xmas_dungeon_config_final.json"
 
 -- Вшитые координаты маршрута
 local STATIC_WAYPOINTS = {
-    Vector3.new(-40068.28, 903.00, 42001.49),
-    Vector3.new(-39845.38, 903.00, 42006.93),
-    Vector3.new(-39707.95, 903.00, 41997.97),
-    Vector3.new(-39705.51, 903.00, 42036.66),
-    Vector3.new(-39605.87, 924.00, 42037.02),
-    Vector3.new(-39378.00, 901.21, 42030.00),
-    Vector3.new(-39367.62, 903.63, 41995.88),
-    Vector3.new(-39280.57, 903.00, 41996.14),
-    Vector3.new(-39126.66, 903.00, 41996.90),
+    Vector3.new(-39848.7, 903.1, 42004.2),
+    Vector3.new(-39705.4, 903.1, 41996.3),
+    Vector3.new(-39572.4, 924.1, 42004.9),
+    Vector3.new(-39388.6, 903.1, 42028.9),
+    Vector3.new(-39258.9, 903.1, 41995.6),
+    Vector3.new(-39131.7, 903.1, 41995.4),
 }
 
 -- Настройки ползунка скорости
@@ -780,6 +778,7 @@ local centerY = absPos.Y + (absSize.Y / 2) + guiInset.Y
 sendScreenClickAt(centerX, centerY)
 end)
 waypointIndex = 1
+RC.adv = os.clock()
 respawnPauseUntil = os.clock() + 2.2
 task.delay(2.0, function()
 if isRunning and not isDestroyed then
@@ -798,6 +797,9 @@ local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiBu
 if btn then
 cachedRestartButtons[btn] = true
 end
+end
+if string.find(lowerText, "room cleared", 1, true) then
+RC.cache[obj] = true
 end
 if string.find(lowerText, "new loot", 1, true) or string.find(lowerText, "click anywhere to continue", 1, true) then
 cachedLootMarkers[obj] = true
@@ -879,6 +881,42 @@ end
 end
 end
 task.wait(0.35)
+end
+end)
+function RC.blocked(from, to)
+local ok, res = pcall(function()
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { player.Character }
+params.RespectCanCollide = true
+return workspace:Raycast(from, to - from, params)
+end)
+return ok and res ~= nil
+end
+function RC.isShown()
+for obj, _ in pairs(RC.cache) do
+if not obj or not obj.Parent then
+RC.cache[obj] = nil
+elseif isGuiActuallyVisible(obj) then
+local ok, txt = pcall(function() return obj.Text end)
+local tr = 0
+pcall(function() tr = obj.TextTransparency end)
+if ok and type(txt) == "string" and string.find(string.lower(txt), "room cleared", 1, true) and tr < 0.9 then
+return true
+end
+end
+end
+return false
+end
+task.spawn(function()
+local wasShown = false
+while not isDestroyed do
+local shown = RC.isShown()
+if shown and not wasShown then
+RC.at = os.clock()
+end
+wasShown = shown
+task.wait(0.1)
 end
 end)
 local function smoothFlyTo(targetPos, stopCheckFn)
@@ -991,16 +1029,31 @@ if not rootPart or not targetPos or (humanoid and humanoid.Health <= 0) then ret
 local arrived = smoothFlyTo(targetPos, function()
 return findNearestTarget(false) ~= nil
 end)
-if arrived then
-local waitDuration = isLastWaypoint and LAST_WAYPOINT_WAIT_TIME or WAYPOINT_WAIT_TIME
+if not arrived then return false end
+local function farFromTarget(limit)
+local ch = player.Character
+local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+return (not hrp) or (hrp.Position - targetPos).Magnitude > limit
+end
+-- нас могло телепортировать (прошли сквозь стену) — не стоим на чужом месте, а летим заново
+if farFromTarget(12) then return false end
 local waitStart = os.clock()
-while isRunning and not isDestroyed and (os.clock() - waitStart < waitDuration) do
+while isRunning and not isDestroyed do
+if farFromTarget(25) then return false end
+-- появились мобы: возвращаемся в бой, на следующую метку не летим
 if findNearestTarget(false) ~= nil then
-break
+return false
 end
-task.wait(0.2)
-end
+-- надпись Room cleared! появилась после прошлого перелёта
+if RC.at > RC.adv then
+RC.adv = os.clock()
 return true
+end
+if RC.fallback > 0 and (os.clock() - waitStart >= RC.fallback) then
+RC.adv = os.clock()
+return true
+end
+task.wait(0.1)
 end
 return false
 end
@@ -1095,10 +1148,24 @@ if waypointIndex > #STATIC_WAYPOINTS then
 waypointIndex = 1
 end
 local isLast = (waypointIndex == #STATIC_WAYPOINTS)
+if RC.at > RC.adv and not isLast then
+-- Room cleared уже был (например, пока шёл бой): не возвращаемся на старую метку, сразу дальше
+RC.adv = os.clock()
+waypointIndex = waypointIndex + 1
+local ch0 = player.Character
+local hrp0 = ch0 and ch0:FindFirstChild("HumanoidRootPart")
+if hrp0 and waypointIndex > 1 and RC.blocked(hrp0.Position, STATIC_WAYPOINTS[waypointIndex]) then
+-- на прямой пути стена: сначала на прошлую метку (безопасный путь), потом вперёд
+smoothFlyTo(STATIC_WAYPOINTS[waypointIndex - 1], function()
+return findNearestTarget(false) ~= nil
+end)
+end
+else
 local nextWpPos = STATIC_WAYPOINTS[waypointIndex]
 if flyToStaticWaypoint(nextWpPos, isLast) then
 if not isLast then
 waypointIndex = waypointIndex + 1
+end
 end
 end
 end
