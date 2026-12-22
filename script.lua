@@ -204,10 +204,11 @@ local NUTCRACKER_HEIGHT_OFFSET = 5  -- Фиксированная высота �
 
 -- Тайминги и параметры боя
 local HOLD_DURATION = 60            -- Максимальное время боя с одним мобом/боссом
-local LOOT_DELAY = 0.5              -- Время сбора лута после смерти (сек)
+-- Тайминги: быстрый режим (цикл 0.05 / лут 0.25 / пауза после рестарта 1.2)
+-- Режим "Производительность" возвращает мягкие значения (0.15 / 0.5 / 2.2), RC.perf
 local WAYPOINT_WAIT_TIME = 3.5      -- (не используется) раньше: ожидание на точке
 local LAST_WAYPOINT_WAIT_TIME = 8   -- (не используется)
-local RC = { fallback = 0, cache = {}, at = 0, adv = 0 }  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
+local RC = { fallback = 0, cache = {}, at = 0, adv = 0, perf = false, scale = 1, conns = {} }  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
 local ABILITY_INTERVAL = 1.05       -- Интервал нажатия способности Q в бою (сек)
 local SAVE_FILE_NAME = "xmas_dungeon_config_final.json"
 
@@ -242,6 +243,8 @@ local LANG = {
         fly_off = "Полёт [F]: ВЫКЛ",
         q_on = "Авто-Q [V]: ВКЛ",
         q_off = "Авто-Q [V]: ВЫКЛ",
+        perf_on = "Производительность: ВКЛ",
+        perf_off = "Производительность: ВЫКЛ",
         speed = "Скорость полёта: ",
         time = "Время: ",
         runs = "Данжей: ",
@@ -256,6 +259,8 @@ local LANG = {
         fly_off = "Fly [F]: OFF",
         q_on = "Auto-Q [V]: ON",
         q_off = "Auto-Q [V]: OFF",
+        perf_on = "Performance: ON",
+        perf_off = "Performance: OFF",
         speed = "Fly Speed: ",
         time = "Time: ",
         runs = "Runs: ",
@@ -360,7 +365,7 @@ screenGui.Name = "TeleportMenu"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 240, 0, 210)
+frame.Size = UDim2.new(0, 240, 0, 258)
 frame.Position = UDim2.new(0.5, -120, 0.2, 0)
 frame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
 frame.BorderSizePixel = 0
@@ -422,10 +427,92 @@ abilityToggleBtn.Parent = frame
 local abilityBtnCorner = Instance.new("UICorner")
 abilityBtnCorner.CornerRadius = UDim.new(0, 6)
 abilityBtnCorner.Parent = abilityToggleBtn
+-- Кнопка "Производительность" и изменение размера меню
+do
+local perfBtn = Instance.new("TextButton")
+perfBtn.Size = UDim2.new(1, -24, 0, 32)
+perfBtn.Position = UDim2.new(0, 12, 0, 100)
+perfBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+perfBtn.Font = Enum.Font.GothamBold
+perfBtn.TextSize = 12
+perfBtn.Parent = frame
+local perfCorner = Instance.new("UICorner")
+perfCorner.CornerRadius = UDim.new(0, 6)
+perfCorner.Parent = perfBtn
+local uiScale = Instance.new("UIScale")
+uiScale.Scale = RC.scale
+uiScale.Parent = frame
+function RC.refreshExtra()
+if RC.perf then
+perfBtn.Text = t("perf_on")
+perfBtn.BackgroundColor3 = Color3.fromRGB(200, 140, 50)
+else
+perfBtn.Text = t("perf_off")
+perfBtn.BackgroundColor3 = Color3.fromRGB(85, 85, 95)
+end
+uiScale.Scale = RC.scale
+end
+RC.refreshExtra()
+perfBtn.MouseButton1Click:Connect(function()
+RC.perf = not RC.perf
+RC.refreshExtra()
+if RC.save then RC.save() end
+end)
+local BASE_W, BASE_H = 240, 258
+local resizeMode = nil
+local startAbs = Vector2.new(0, 0)
+local function makeHandle(size, pos, mode, text)
+local h = Instance.new("TextButton")
+h.Size = size
+h.Position = pos
+h.BackgroundColor3 = Color3.fromRGB(70, 170, 255)
+h.BackgroundTransparency = text and 0.55 or 0.8
+h.BorderSizePixel = 0
+h.AutoButtonColor = false
+h.Text = text or ""
+h.TextColor3 = Color3.fromRGB(255, 255, 255)
+h.TextSize = 12
+h.Font = Enum.Font.GothamBold
+h.ZIndex = 5
+h.Parent = frame
+local hc = Instance.new("UICorner")
+hc.CornerRadius = UDim.new(0, 4)
+hc.Parent = h
+h.InputBegan:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+resizeMode = mode
+startAbs = frame.AbsolutePosition
+frame.Draggable = false
+end
+end)
+end
+makeHandle(UDim2.new(0, 12, 1, -22), UDim2.new(1, -12, 0, 0), "x")
+makeHandle(UDim2.new(1, -22, 0, 10), UDim2.new(0, 0, 1, -10), "y")
+makeHandle(UDim2.new(0, 22, 0, 22), UDim2.new(1, -22, 1, -22), "xy", "◢")
+local c1 = UserInputService.InputChanged:Connect(function(input)
+if resizeMode and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+local dx = (input.Position.X - startAbs.X) / BASE_W
+local dy = (input.Position.Y - startAbs.Y) / BASE_H
+local sc
+if resizeMode == "x" then sc = dx elseif resizeMode == "y" then sc = dy else sc = math.max(dx, dy) end
+RC.scale = math.clamp(sc, 0.5, 1.3)
+uiScale.Scale = RC.scale
+end
+end)
+local c2 = UserInputService.InputEnded:Connect(function(input)
+if resizeMode and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+resizeMode = nil
+frame.Draggable = true
+if RC.save then RC.save() end
+end
+end)
+table.insert(RC.conns, c1)
+table.insert(RC.conns, c2)
+end
 -- Ползунок скорости
 local speedLabel = Instance.new("TextLabel")
 speedLabel.Size = UDim2.new(1, -24, 0, 18)
-speedLabel.Position = UDim2.new(0, 12, 0, 104)
+speedLabel.Position = UDim2.new(0, 12, 0, 142)
 speedLabel.BackgroundTransparency = 1
 speedLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
 speedLabel.Font = Enum.Font.GothamMedium
@@ -435,7 +522,7 @@ speedLabel.Text = t("speed") .. currentFlySpeed
 speedLabel.Parent = frame
 local sliderBg = Instance.new("TextButton")
 sliderBg.Size = UDim2.new(1, -24, 0, 10)
-sliderBg.Position = UDim2.new(0, 12, 0, 128)
+sliderBg.Position = UDim2.new(0, 12, 0, 166)
 sliderBg.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
 sliderBg.BorderSizePixel = 0
 sliderBg.Text = ""
@@ -462,7 +549,7 @@ knobCorner.Parent = sliderKnob
 -- Панель статистики
 local statsBg = Instance.new("Frame")
 statsBg.Size = UDim2.new(1, -24, 0, 48)
-statsBg.Position = UDim2.new(0, 12, 0, 150)
+statsBg.Position = UDim2.new(0, 12, 0, 188)
 statsBg.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
 statsBg.BorderSizePixel = 0
 statsBg.Parent = frame
@@ -554,6 +641,7 @@ toggleButton.Text = isRunning and t("fly_on") or t("fly_off")
 applyAbilityVisuals()
 applySpeedVisuals()
 updateStatsDisplay()
+if RC.refreshExtra then RC.refreshExtra() end
 end
 refreshAllLocalization()
 local function saveConfigToFile()
@@ -562,11 +650,14 @@ pcall(function()
 local dataToSave = {
 flySpeed = currentFlySpeed,
 autoAbility = autoAbilityEnabled,
-lang = currentLang
+lang = currentLang,
+perfMode = RC.perf,
+menuScale = RC.scale
 }
 writefile(SAVE_FILE_NAME, HttpService:JSONEncode(dataToSave))
 end)
 end
+RC.save = saveConfigToFile
 local function loadConfigFromFile()
 if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
 pcall(function()
@@ -582,6 +673,12 @@ autoAbilityEnabled = decoded.autoAbility
 end
 if decoded.lang == "RU" or decoded.lang == "EN" then
 currentLang = decoded.lang
+end
+if type(decoded.perfMode) == "boolean" then
+RC.perf = decoded.perfMode
+end
+if type(decoded.menuScale) == "number" then
+RC.scale = math.clamp(decoded.menuScale, 0.5, 1.3)
 end
 refreshAllLocalization()
 end
@@ -779,7 +876,7 @@ sendScreenClickAt(centerX, centerY)
 end)
 waypointIndex = 1
 RC.adv = os.clock()
-respawnPauseUntil = os.clock() + 2.2
+respawnPauseUntil = os.clock() + (RC.perf and 2.2 or 1.2)
 task.delay(2.0, function()
 if isRunning and not isDestroyed then
 waypointIndex = findNearestWaypointIndex()
@@ -838,6 +935,9 @@ if inputConnection then inputConnection:Disconnect() end
 if inputChangedConn then inputChangedConn:Disconnect() end
 if inputEndedConn then inputEndedConn:Disconnect() end
 if guiAddedConn then guiAddedConn:Disconnect() end
+for _, c in ipairs(RC.conns) do
+pcall(function() c:Disconnect() end)
+end
 if noclipConn then noclipConn:Disconnect() end
 if charAddedConn then charAddedConn:Disconnect() end
 for _, c in ipairs(textPropConnections) do
@@ -1122,7 +1222,7 @@ updateStatsDisplay()
 end
 local lootStart = os.clock()
 local lastLootPress = 0
-while isRunning and not isDestroyed and (os.clock() - lootStart < LOOT_DELAY) do
+while isRunning and not isDestroyed and (os.clock() - lootStart < (RC.perf and 0.5 or 0.25)) do
 local curChar = player.Character
 local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
 local rootPart = curChar and curChar:FindFirstChild("HumanoidRootPart")
@@ -1171,6 +1271,6 @@ end
 end
 end
 end
-task.wait(0.15)
+task.wait(RC.perf and 0.15 or 0.05)
 end
 end)
