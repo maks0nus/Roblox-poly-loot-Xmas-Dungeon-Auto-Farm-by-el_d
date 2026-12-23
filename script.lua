@@ -212,7 +212,7 @@ local HOLD_DURATION = 60            -- Максимальное время бо�
 local LOOT_DELAY = 0.5              -- Время сбора лута после смерти (сек)
 local WAYPOINT_WAIT_TIME = 3.5      -- (не используется) раньше: ожидание на точке
 local LAST_WAYPOINT_WAIT_TIME = 8   -- (не используется)
-local RC = { fallback = 0, cache = {}, at = 0, adv = 0, scale = 1, conns = {} }  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
+local RC = { fallback = 0, cache = {}, at = 0, adv = 0, scale = 1, conns = {}, hpLabels = {}, potato = false, attackAt = 0, curTarget = nil, hpChangeAt = 0, stuckSeconds = 7 }  -- stuckSeconds: сколько сек HP босса может стоять на месте, прежде чем персонаж убьёт себя  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
 local ABILITY_INTERVAL = 1.05       -- Интервал нажатия способности Q в бою (сек)
 local SAVE_FILE_NAME = "xmas_dungeon_config_final.json"
 
@@ -245,8 +245,11 @@ local LANG = {
     RU = {
         fly_on = "Полёт [F]: ВКЛ",
         fly_off = "Полёт [F]: ВЫКЛ",
-        q_on = "Авто-Q [V]: ВКЛ",
-        q_off = "Авто-Q [V]: ВЫКЛ",
+        q_on = "Авто заклинание: ВКЛ",
+        q_off = "Авто заклинание: ВЫКЛ",
+        reset_btn = "Сброс персонажа",
+        potato_on = "Режим производительности: ВКЛ",
+        potato_off = "Режим производительности: ВЫКЛ",
         speed = "Скорость полёта: ",
         time = "Время: ",
         runs = "Данжей: ",
@@ -259,8 +262,11 @@ local LANG = {
     EN = {
         fly_on = "Fly [F]: ON",
         fly_off = "Fly [F]: OFF",
-        q_on = "Auto-Q [V]: ON",
-        q_off = "Auto-Q [V]: OFF",
+        q_on = "Auto spell: ON",
+        q_off = "Auto spell: OFF",
+        reset_btn = "Reset character",
+        potato_on = "Performance mode: ON",
+        potato_off = "Performance mode: OFF",
         speed = "Fly Speed: ",
         time = "Time: ",
         runs = "Runs: ",
@@ -365,7 +371,7 @@ screenGui.Name = "TeleportMenu"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 240, 0, 222)
+frame.Size = UDim2.new(0, 240, 0, 258)
 frame.Position = UDim2.new(0.5, -120, 0.2, 0)
 frame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
 frame.BorderSizePixel = 0
@@ -427,16 +433,162 @@ abilityToggleBtn.Parent = frame
 local abilityBtnCorner = Instance.new("UICorner")
 abilityBtnCorner.CornerRadius = UDim.new(0, 6)
 abilityBtnCorner.Parent = abilityToggleBtn
--- Изменение размера меню (тянуть за края / уголок)
+-- Кнопка сброса персонажа и изменение размера меню (тянуть за края / уголок)
 do
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(1, -24, 0, 32)
+resetBtn.Position = UDim2.new(0, 12, 0, 100)
+resetBtn.BackgroundColor3 = Color3.fromRGB(170, 60, 60)
+resetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+resetBtn.Font = Enum.Font.GothamBold
+resetBtn.TextSize = 12
+resetBtn.Parent = frame
+local resetCorner = Instance.new("UICorner")
+resetCorner.CornerRadius = UDim.new(0, 6)
+resetCorner.Parent = resetBtn
+resetBtn.MouseButton1Click:Connect(function()
+pcall(function()
+local ch = player.Character
+local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+if hum then
+hum.Health = 0
+elseif ch then
+ch:BreakJoints()
+end
+end)
+end)
+-- Картофельная графика (для слабых устройств): правая половина строки со сбросом
+resetBtn.Size = UDim2.new(0.5, -16, 0, 32)
+resetBtn.TextScaled = true
+local potatoBtn = Instance.new("TextButton")
+potatoBtn.Size = UDim2.new(0.5, -16, 0, 32)
+potatoBtn.Position = UDim2.new(0.5, 4, 0, 100)
+potatoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+potatoBtn.Font = Enum.Font.GothamBold
+potatoBtn.TextSize = 12
+potatoBtn.TextScaled = true
+potatoBtn.TextWrapped = true
+potatoBtn.Parent = frame
+local potatoCorner = Instance.new("UICorner")
+potatoCorner.CornerRadius = UDim.new(0, 6)
+potatoCorner.Parent = potatoBtn
+local Lighting = game:GetService("Lighting")
+local origs = setmetatable({}, { __mode = "k" })
+local applied = false
+local token = 0
+local origQuality = nil
+local potatoConn = nil
+local function remember(obj, props)
+if origs[obj] then return end
+local o = {}
+for _, k in ipairs(props) do
+local ok, v = pcall(function() return obj[k] end)
+if ok then o[k] = v end
+end
+origs[obj] = o
+end
+local function lighten(obj)
+pcall(function()
+if obj:IsA("Terrain") then
+remember(obj, { "Decoration", "WaterWaveSize", "WaterReflectance" })
+obj.Decoration = false
+obj.WaterWaveSize = 0
+obj.WaterReflectance = 0
+elseif obj:IsA("BasePart") then
+if obj:IsA("MeshPart") then
+remember(obj, { "Material", "Reflectance", "CastShadow", "TextureID", "RenderFidelity" })
+obj.TextureID = ""
+obj.RenderFidelity = Enum.RenderFidelity.Performance
+else
+remember(obj, { "Material", "Reflectance", "CastShadow" })
+end
+obj.Material = Enum.Material.SmoothPlastic
+obj.Reflectance = 0
+obj.CastShadow = false
+elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire")
+or obj:IsA("Smoke") or obj:IsA("Sparkles") or obj:IsA("Light") or obj:IsA("PostEffect") then
+remember(obj, { "Enabled" })
+obj.Enabled = false
+elseif obj:IsA("Decal") or obj:IsA("Texture") then
+remember(obj, { "Transparency" })
+obj.Transparency = 1
+end
+end)
+end
+local function revert()
+token = token + 1
+if potatoConn then
+pcall(function() potatoConn:Disconnect() end)
+potatoConn = nil
+end
+if not applied then return end
+applied = false
+for obj, props in pairs(origs) do
+if obj and obj.Parent then
+for k, v in pairs(props) do
+pcall(function() obj[k] = v end)
+end
+end
+end
+origs = setmetatable({}, { __mode = "k" })
+if origQuality then
+pcall(function() settings().Rendering.QualityLevel = origQuality end)
+end
+end
+local function apply()
+if applied then return end
+applied = true
+token = token + 1
+local myToken = token
+pcall(function() origQuality = settings().Rendering.QualityLevel end)
+pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+-- освещение
+remember(Lighting, { "GlobalShadows", "EnvironmentDiffuseScale", "EnvironmentSpecularScale" })
+pcall(function()
+Lighting.GlobalShadows = false
+Lighting.EnvironmentDiffuseScale = 0
+Lighting.EnvironmentSpecularScale = 0
+end)
+for _, d in ipairs(Lighting:GetChildren()) do lighten(d) end
+-- новые эффекты (частицы боя и т.п.) тоже гасим
+potatoConn = workspace.DescendantAdded:Connect(lighten)
+table.insert(RC.conns, potatoConn)
+task.spawn(function()
+for i, d in ipairs(workspace:GetDescendants()) do
+if myToken ~= token then return end
+lighten(d)
+if i % 300 == 0 then task.wait() end
+end
+end)
+end
+function RC.setPotato(on)
+RC.potato = on and true or false
+if RC.potato then apply() else revert() end
+RC.refreshExtra()
+end
+function RC.restoreGfx()
+revert()
+end
+potatoBtn.MouseButton1Click:Connect(function()
+RC.setPotato(not RC.potato)
+if RC.save then RC.save() end
+end)
 local uiScale = Instance.new("UIScale")
 uiScale.Scale = RC.scale
 uiScale.Parent = frame
 function RC.refreshExtra()
+resetBtn.Text = t("reset_btn")
+if RC.potato then
+potatoBtn.Text = t("potato_on")
+potatoBtn.BackgroundColor3 = Color3.fromRGB(70, 150, 80)
+else
+potatoBtn.Text = t("potato_off")
+potatoBtn.BackgroundColor3 = Color3.fromRGB(85, 85, 95)
+end
 uiScale.Scale = RC.scale
 end
 RC.refreshExtra()
-local BASE_W, BASE_H = 240, 222
+local BASE_W, BASE_H = 240, 258
 local resizeMode = nil
 local startAbs = Vector2.new(0, 0)
 local function makeHandle(size, pos, mode, text)
@@ -490,7 +642,7 @@ end
 -- Ползунок скорости
 local speedLabel = Instance.new("TextLabel")
 speedLabel.Size = UDim2.new(1, -24, 0, 18)
-speedLabel.Position = UDim2.new(0, 12, 0, 104)
+speedLabel.Position = UDim2.new(0, 12, 0, 142)
 speedLabel.BackgroundTransparency = 1
 speedLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
 speedLabel.Font = Enum.Font.GothamMedium
@@ -500,7 +652,7 @@ speedLabel.Text = t("speed") .. currentFlySpeed
 speedLabel.Parent = frame
 local sliderBg = Instance.new("TextButton")
 sliderBg.Size = UDim2.new(1, -24, 0, 10)
-sliderBg.Position = UDim2.new(0, 12, 0, 128)
+sliderBg.Position = UDim2.new(0, 12, 0, 166)
 sliderBg.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
 sliderBg.BorderSizePixel = 0
 sliderBg.Text = ""
@@ -527,7 +679,7 @@ knobCorner.Parent = sliderKnob
 -- Панель статистики
 local statsBg = Instance.new("Frame")
 statsBg.Size = UDim2.new(1, -24, 0, 48)
-statsBg.Position = UDim2.new(0, 12, 0, 150)
+statsBg.Position = UDim2.new(0, 12, 0, 188)
 statsBg.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
 statsBg.BorderSizePixel = 0
 statsBg.Parent = frame
@@ -629,7 +781,8 @@ local dataToSave = {
 flySpeed = currentFlySpeed,
 autoAbility = autoAbilityEnabled,
 lang = currentLang,
-menuScale = RC.scale
+menuScale = RC.scale,
+potato = RC.potato
 }
 writefile(SAVE_FILE_NAME, HttpService:JSONEncode(dataToSave))
 end)
@@ -655,6 +808,9 @@ if type(decoded.menuScale) == "number" then
 RC.scale = math.clamp(decoded.menuScale, 0.5, 1.3)
 end
 refreshAllLocalization()
+if decoded.potato == true and RC.setPotato then
+RC.setPotato(true)
+end
 end
 end
 end)
@@ -872,6 +1028,11 @@ end
 if string.find(lowerText, "room cleared", 1, true) then
 RC.cache[obj] = true
 end
+if string.find(lowerText, "invulnerable", 1, true) or string.match(textVal, "^%s*%d+%.?%d*%s*%%%s*$") then
+RC.hpLabels[obj] = true
+else
+RC.hpLabels[obj] = nil
+end
 if string.find(lowerText, "new loot", 1, true) or string.find(lowerText, "click anywhere to continue", 1, true) then
 cachedLootMarkers[obj] = true
 end
@@ -905,6 +1066,7 @@ isRunning = false
 isDestroyed = true
 cancelActiveTween()
 saveConfigToFile()
+if RC.restoreGfx then RC.restoreGfx() end
 if inputConnection then inputConnection:Disconnect() end
 if inputChangedConn then inputChangedConn:Disconnect() end
 if inputEndedConn then inputEndedConn:Disconnect() end
@@ -955,6 +1117,103 @@ end
 end
 end
 task.wait(0.35)
+end
+end)
+function RC.isBoss(mob)
+if not mob or not mob.Parent then return false end
+if isNutcrackerModel(mob) or isMammothModel(mob) then return true end
+local low = string.lower(mob.Name)
+return string.find(low, "golem", 1, true) ~= nil or string.find(low, "chimney", 1, true) ~= nil
+end
+function RC.norm(x)
+return string.lower((tostring(x):gsub("[^%a]", "")))
+end
+function RC.onlyAlive(target)
+local al = workspace:FindFirstChild("Animal_Live")
+local ag = al and al:FindFirstChild("Aggressors")
+if not ag then return false end
+local n = 0
+for _, mob in ipairs(ag:GetChildren()) do
+if isMobAlive(mob) then
+n = n + 1
+if n > 1 then return false end
+end
+end
+return n == 1
+end
+-- Ищет полоску босса: надпись с процентами/INVULNERABLE + рядом надпись с названием
+function RC.findBar()
+for lbl, _ in pairs(RC.hpLabels) do
+if not lbl or not lbl.Parent then
+RC.hpLabels[lbl] = nil
+elseif isGuiActuallyVisible(lbl) then
+local anc = lbl.Parent
+for _ = 1, 4 do
+if not anc or anc == playerGui then break end
+for _, d in ipairs(anc:GetDescendants()) do
+if d ~= lbl and d:IsA("TextLabel") and isGuiActuallyVisible(d) then
+local okT, tx = pcall(function() return d.Text end)
+if okT and type(tx) == "string" and #tx >= 4 and string.match(tx, "^[%a%s%-%']+$")
+and not string.find(string.lower(tx), "invulnerable", 1, true) then
+return lbl, tx
+end
+end
+end
+anc = anc.Parent
+end
+end
+end
+return nil, nil
+end
+-- Если HP босса не меняется RC.stuckSeconds сек (а он не "INVULNERABLE") — персонаж убивает себя
+task.spawn(function()
+local lastPct = nil
+while not isDestroyed do
+task.wait(0.25)
+if isRunning then
+local now = os.clock()
+local attacking = (now - RC.attackAt) < 0.6
+local pct, invul, found = nil, false, false
+if attacking then
+local lbl, barName = RC.findBar()
+if lbl then
+local target = RC.curTarget
+local isBossTarget = false
+if target and target.Parent then
+isBossTarget = RC.isBoss(target) or RC.onlyAlive(target)
+if not isBossTarget then
+local a, b = RC.norm(barName), RC.norm(target.Name)
+isBossTarget = #a >= 4 and #b >= 4 and (string.find(a, b, 1, true) ~= nil or string.find(b, a, 1, true) ~= nil)
+end
+end
+if isBossTarget then
+found = true
+local okT, txt = pcall(function() return lbl.Text end)
+if okT and type(txt) == "string" then
+if string.find(string.lower(txt), "invulnerable", 1, true) then
+invul = true
+else
+local n = tonumber(string.match(txt, "^%s*(%d+%.?%d*)%s*%%%s*$"))
+if n then pct = n end
+end
+end
+end
+end
+end
+if (not found) or invul or pct == nil or pct ~= lastPct then
+RC.hpChangeAt = now
+end
+lastPct = pct
+if found and (not invul) and pct ~= nil and (now - RC.hpChangeAt) >= RC.stuckSeconds then
+pcall(function()
+local ch = player.Character
+local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+if hum then hum.Health = 0 end
+end)
+RC.hpChangeAt = now
+RC.attackAt = 0
+end
+end
 end
 end)
 function RC.blocked(from, to)
@@ -1040,7 +1299,29 @@ task.wait(0.02)
 VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 end)
 end
+-- Кнопка способности на экране (на телефонах нет клавиши Q): PlayerGui.Hotbar.AbilityHolder.UseButton
+function RC.findAbilityButton()
+local hb = playerGui:FindFirstChild("Hotbar")
+local ah = hb and hb:FindFirstChild("AbilityHolder")
+return ah and ah:FindFirstChild("UseButton")
+end
+function RC.tapAbility()
+pcall(function()
+local b = RC.findAbilityButton()
+if not b or not b.Parent or not isGuiActuallyVisible(b) then return end
+if type(firesignal) == "function" then
+pcall(function() firesignal(b.MouseButton1Click) end)
+pcall(function() firesignal(b.Activated) end)
+end
+local c = b.AbsolutePosition + b.AbsoluteSize / 2
+sendScreenClickAt(c.X, c.Y + GuiService:GetGuiInset().Y)
+end)
+end
 local function pressAbilityKey()
+-- на телефоне (нет клавиатуры) нажимаем кнопку на экране
+if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+task.spawn(RC.tapAbility)
+end
 pcall(function()
 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Q, false, game)
 task.wait(0.03)
@@ -1165,6 +1446,8 @@ if minion then
 break
 end
 end
+RC.attackAt = os.clock()
+RC.curTarget = targetMob
 local curChar = player.Character
 local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
 local rootPart = curChar and curChar:FindFirstChild("HumanoidRootPart")
