@@ -209,10 +209,12 @@ local NUTCRACKER_HEIGHT_OFFSET = 5  -- Фиксированная высота �
 
 -- Тайминги и параметры боя
 local HOLD_DURATION = 60            -- Максимальное время боя с одним мобом/боссом
+local LUCK_TOTEM_ICON = "rbxassetid://139116201352633"  -- Подпись значка тотема удачи (запасная проверка)
+local LUCK_TOTEM_SLOT_ICON = "rbxassetid://72828284377523"   -- Картинка тотема удачи в хотбаре
 local LOOT_DELAY = 0.5              -- Время сбора лута после смерти (сек)
 local WAYPOINT_WAIT_TIME = 3.5      -- (не используется) раньше: ожидание на точке
 local LAST_WAYPOINT_WAIT_TIME = 8   -- (не используется)
-local RC = { fallback = 0, cache = {}, at = 0, adv = 0, scale = 1, conns = {}, hpLabels = {}, potato = false, attackAt = 0, curTarget = nil, hpChangeAt = 0, stuckSeconds = 7 }  -- stuckSeconds: сколько сек HP босса может стоять на месте, прежде чем персонаж убьёт себя  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
+local RC = { fallback = 0, cache = {}, at = 0, adv = 0, scale = 1, conns = {}, hpLabels = {}, potato = false, totem = false, totemTries = 0, totemStatus = "", luckSig = LUCK_TOTEM_ICON, totemBusy = false, totemPlacedAt = -1e9, timerLabels = {}, lastInvulAt = -100, attackAt = 0, curTarget = nil, hpChangeAt = 0, stuckSeconds = 7 }  -- stuckSeconds: сколько сек HP босса может стоять на месте, прежде чем персонаж убьёт себя  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
 local ABILITY_INTERVAL = 1.05       -- Интервал нажатия способности Q в бою (сек)
 local SAVE_FILE_NAME = "xmas_dungeon_config_final.json"
 
@@ -250,6 +252,8 @@ local LANG = {
         reset_btn = "Сброс персонажа",
         potato_on = "Режим производительности: ВКЛ",
         potato_off = "Режим производительности: ВЫКЛ",
+        totem_on = "скоро",
+        totem_off = "скоро",
         speed = "Скорость полёта: ",
         time = "Время: ",
         runs = "Данжей: ",
@@ -267,6 +271,8 @@ local LANG = {
         reset_btn = "Reset character",
         potato_on = "Performance mode: ON",
         potato_off = "Performance mode: OFF",
+        totem_on = "SOON",
+        totem_off = "SOON",
         speed = "Fly Speed: ",
         time = "Time: ",
         runs = "Runs: ",
@@ -371,7 +377,7 @@ screenGui.Name = "TeleportMenu"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 240, 0, 258)
+frame.Size = UDim2.new(0, 240, 0, 296)
 frame.Position = UDim2.new(0.5, -120, 0.2, 0)
 frame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
 frame.BorderSizePixel = 0
@@ -573,11 +579,35 @@ potatoBtn.MouseButton1Click:Connect(function()
 RC.setPotato(not RC.potato)
 if RC.save then RC.save() end
 end)
+local totemBtn = Instance.new("TextButton")
+totemBtn.Size = UDim2.new(1, -24, 0, 32)
+totemBtn.Position = UDim2.new(0, 12, 0, 138)
+totemBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+totemBtn.Font = Enum.Font.GothamBold
+totemBtn.TextSize = 12
+totemBtn.TextScaled = true
+totemBtn.TextWrapped = true
+totemBtn.Parent = frame
+local totemCorner = Instance.new("UICorner")
+totemCorner.CornerRadius = UDim.new(0, 6)
+totemCorner.Parent = totemBtn
+totemBtn.MouseButton1Click:Connect(function()
+RC.totem = not RC.totem
+RC.refreshExtra()
+if RC.save then RC.save() end
+end)
 local uiScale = Instance.new("UIScale")
 uiScale.Scale = RC.scale
 uiScale.Parent = frame
 function RC.refreshExtra()
 resetBtn.Text = t("reset_btn")
+if RC.totem then
+totemBtn.Text = t("totem_on") .. ((RC.totemStatus ~= "") and ("\n" .. RC.totemStatus) or "")
+totemBtn.BackgroundColor3 = Color3.fromRGB(70, 150, 80)
+else
+totemBtn.Text = t("totem_off")
+totemBtn.BackgroundColor3 = Color3.fromRGB(85, 85, 95)
+end
 if RC.potato then
 potatoBtn.Text = t("potato_on")
 potatoBtn.BackgroundColor3 = Color3.fromRGB(70, 150, 80)
@@ -588,7 +618,7 @@ end
 uiScale.Scale = RC.scale
 end
 RC.refreshExtra()
-local BASE_W, BASE_H = 240, 258
+local BASE_W, BASE_H = 240, 296
 local resizeMode = nil
 local startAbs = Vector2.new(0, 0)
 local function makeHandle(size, pos, mode, text)
@@ -642,7 +672,7 @@ end
 -- Ползунок скорости
 local speedLabel = Instance.new("TextLabel")
 speedLabel.Size = UDim2.new(1, -24, 0, 18)
-speedLabel.Position = UDim2.new(0, 12, 0, 142)
+speedLabel.Position = UDim2.new(0, 12, 0, 180)
 speedLabel.BackgroundTransparency = 1
 speedLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
 speedLabel.Font = Enum.Font.GothamMedium
@@ -652,7 +682,7 @@ speedLabel.Text = t("speed") .. currentFlySpeed
 speedLabel.Parent = frame
 local sliderBg = Instance.new("TextButton")
 sliderBg.Size = UDim2.new(1, -24, 0, 10)
-sliderBg.Position = UDim2.new(0, 12, 0, 166)
+sliderBg.Position = UDim2.new(0, 12, 0, 204)
 sliderBg.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
 sliderBg.BorderSizePixel = 0
 sliderBg.Text = ""
@@ -679,7 +709,7 @@ knobCorner.Parent = sliderKnob
 -- Панель статистики
 local statsBg = Instance.new("Frame")
 statsBg.Size = UDim2.new(1, -24, 0, 48)
-statsBg.Position = UDim2.new(0, 12, 0, 188)
+statsBg.Position = UDim2.new(0, 12, 0, 226)
 statsBg.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
 statsBg.BorderSizePixel = 0
 statsBg.Parent = frame
@@ -782,7 +812,9 @@ flySpeed = currentFlySpeed,
 autoAbility = autoAbilityEnabled,
 lang = currentLang,
 menuScale = RC.scale,
-potato = RC.potato
+potato = RC.potato,
+totem = RC.totem,
+luckSig = RC.luckSig
 }
 writefile(SAVE_FILE_NAME, HttpService:JSONEncode(dataToSave))
 end)
@@ -806,6 +838,12 @@ currentLang = decoded.lang
 end
 if type(decoded.menuScale) == "number" then
 RC.scale = math.clamp(decoded.menuScale, 0.5, 1.3)
+end
+if decoded.totem == true then
+RC.totem = true
+end
+if LUCK_TOTEM_ICON == "" and type(decoded.luckSig) == "string" then
+RC.luckSig = decoded.luckSig
 end
 refreshAllLocalization()
 if decoded.potato == true and RC.setPotato then
@@ -1006,6 +1044,8 @@ sendScreenClickAt(centerX, centerY)
 end)
 waypointIndex = 1
 RC.adv = os.clock()
+RC.totemPlacedAt = -1e9
+RC.totemTries = 0
 respawnPauseUntil = os.clock() + 2.2
 task.delay(2.0, function()
 if isRunning and not isDestroyed then
@@ -1028,10 +1068,16 @@ end
 if string.find(lowerText, "room cleared", 1, true) then
 RC.cache[obj] = true
 end
-if string.find(lowerText, "invulnerable", 1, true) or string.match(textVal, "^%s*%d+%.?%d*%s*%%%s*$") then
+if string.find(lowerText, "invulnerable", 1, true) or string.find(lowerText, "invincible", 1, true)
+or string.match(textVal, "^%s*%d+%.?%d*%s*%%%s*$") then
 RC.hpLabels[obj] = true
 else
 RC.hpLabels[obj] = nil
+end
+if string.match(textVal, "^%s*%d+m%s+%d+s%s*$") then
+RC.timerLabels[obj] = true
+else
+RC.timerLabels[obj] = nil
 end
 if string.find(lowerText, "new loot", 1, true) or string.find(lowerText, "click anywhere to continue", 1, true) then
 cachedLootMarkers[obj] = true
@@ -1141,25 +1187,51 @@ end
 end
 return n == 1
 end
--- Ищет полоску босса: надпись с процентами/INVULNERABLE + рядом надпись с названием
-function RC.findBar()
+function RC.labelShown(lbl)
+if not lbl or not lbl.Parent then return false end
+if not isGuiActuallyVisible(lbl) then return false end
+local tr = 0
+pcall(function() tr = lbl.TextTransparency end)
+return tr < 0.9
+end
+function RC.isInvulText(txt)
+local low = string.lower(txt)
+return string.find(low, "invulnerable", 1, true) ~= nil or string.find(low, "invincible", 1, true) ~= nil
+end
+-- Есть ли ГДЕ УГОДНО на экране надпись INVULNERABLE (проверяем все подходящие надписи, а не первую попавшуюся)
+function RC.anyInvul()
 for lbl, _ in pairs(RC.hpLabels) do
 if not lbl or not lbl.Parent then
 RC.hpLabels[lbl] = nil
-elseif isGuiActuallyVisible(lbl) then
+elseif RC.labelShown(lbl) then
+local okT, txt = pcall(function() return lbl.Text end)
+if okT and type(txt) == "string" and RC.isInvulText(txt) then
+return true
+end
+end
+end
+return false
+end
+-- Ищет надпись с процентами HP + рядом надпись с названием босса
+function RC.findBar()
+for lbl, _ in pairs(RC.hpLabels) do
+if lbl and lbl.Parent and RC.labelShown(lbl) then
+local okT, txt0 = pcall(function() return lbl.Text end)
+if okT and type(txt0) == "string" and string.match(txt0, "^%s*%d+%.?%d*%s*%%%s*$") then
 local anc = lbl.Parent
 for _ = 1, 4 do
 if not anc or anc == playerGui then break end
 for _, d in ipairs(anc:GetDescendants()) do
 if d ~= lbl and d:IsA("TextLabel") and isGuiActuallyVisible(d) then
-local okT, tx = pcall(function() return d.Text end)
-if okT and type(tx) == "string" and #tx >= 4 and string.match(tx, "^[%a%s%-%']+$")
-and not string.find(string.lower(tx), "invulnerable", 1, true) then
+local okN, tx = pcall(function() return d.Text end)
+if okN and type(tx) == "string" and #tx >= 4 and string.match(tx, "^[%a%s%-%']+$")
+and not RC.isInvulText(tx) then
 return lbl, tx
 end
 end
 end
 anc = anc.Parent
+end
 end
 end
 end
@@ -1172,8 +1244,11 @@ while not isDestroyed do
 task.wait(0.25)
 if isRunning then
 local now = os.clock()
+-- неуязвимость проверяем всегда, до всего остального
+local invul = RC.anyInvul()
+if invul then RC.lastInvulAt = now end
 local attacking = (now - RC.attackAt) < 0.6
-local pct, invul, found = nil, false, false
+local pct, found = nil, false
 if attacking then
 local lbl, barName = RC.findBar()
 if lbl then
@@ -1190,17 +1265,14 @@ if isBossTarget then
 found = true
 local okT, txt = pcall(function() return lbl.Text end)
 if okT and type(txt) == "string" then
-if string.find(string.lower(txt), "invulnerable", 1, true) then
-invul = true
-else
 local n = tonumber(string.match(txt, "^%s*(%d+%.?%d*)%s*%%%s*$"))
 if n then pct = n end
 end
 end
 end
 end
-end
-if (not found) or invul or pct == nil or pct ~= lastPct then
+-- любой признак неуязвимости (и 2.5 сек после него) сбрасывает отсчёт
+if (not found) or invul or (now - RC.lastInvulAt) < 2.5 or pct == nil or pct ~= lastPct then
 RC.hpChangeAt = now
 end
 lastPct = pct
@@ -1213,6 +1285,324 @@ end)
 RC.hpChangeAt = now
 RC.attackAt = 0
 end
+end
+end
+end)
+-- ===== Авто тотем удачи =====
+-- "Подпись" значка баффа: картинки рядом с таймером. У каждого тотема/яблока своя иконка.
+function RC.iconSig(lbl)
+local box = lbl and lbl.Parent
+if not box then return "" end
+local imgs = {}
+for _, d in ipairs(box:GetDescendants()) do
+if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+local okI, img = pcall(function() return d.Image end)
+if okI and type(img) == "string" and img ~= "" then
+table.insert(imgs, img)
+end
+end
+end
+-- слишком много картинок = это общий контейнер, а не ячейка одного баффа
+if #imgs == 0 or #imgs > 4 then return "" end
+table.sort(imgs)
+return table.concat(imgs, "|")
+end
+-- Все видимые таймеры вида "14m 57s" (кроме хотбара, там перезарядки)
+function RC.visibleTimers()
+local res = {}
+local hb = playerGui:FindFirstChild("Hotbar")
+for lbl, _ in pairs(RC.timerLabels) do
+if not lbl or not lbl.Parent then
+RC.timerLabels[lbl] = nil
+elseif isGuiActuallyVisible(lbl) and not (hb and lbl:IsDescendantOf(hb)) then
+local okT, txt = pcall(function() return lbl.Text end)
+if okT and type(txt) == "string" and string.match(txt, "^%s*%d+m%s+%d+s%s*$") then
+res[lbl] = true
+end
+end
+end
+return res
+end
+-- Стоит ли именно тотем удачи: ищем значок баффа Status_buff_LuckTotem в HUD (по названию), запасной вариант — по картинке
+function RC.totemActive()
+local cell = nil
+pcall(function()
+local hud = playerGui:FindFirstChild("HUD")
+local holder = hud and hud:FindFirstChild("Holder")
+local effects = holder and holder:FindFirstChild("CurrentEffects")
+local frm = effects and effects:FindFirstChild("Frame")
+local inner = frm and frm:FindFirstChild("Holder")
+cell = inner and inner:FindFirstChild("Status_buff_LuckTotem")
+end)
+if not cell then
+cell = playerGui:FindFirstChild("Status_buff_LuckTotem", true)
+end
+if cell and cell.Parent then
+if not cell:IsA("GuiObject") or isGuiActuallyVisible(cell) then
+return true
+end
+end
+if RC.luckSig and RC.luckSig ~= "" then
+for lbl, _ in pairs(RC.visibleTimers()) do
+if RC.iconSig(lbl) == RC.luckSig then
+return true
+end
+end
+end
+return false
+end
+function RC.findLuckTotemTool()
+local function scan(container, useAllText)
+if not container then return nil end
+for _, tool in ipairs(container:GetChildren()) do
+if tool:IsA("Tool") then
+local txt = tool.Name
+if useAllText then
+txt = txt .. " " .. tostring(tool.ToolTip)
+for _, v in pairs(tool:GetAttributes()) do
+if type(v) == "string" then txt = txt .. " " .. v end
+end
+end
+txt = string.lower(txt)
+if string.find(txt, "luck", 1, true) and string.find(txt, "totem", 1, true)
+and not string.find(txt, "safe", 1, true) then
+return tool
+end
+end
+end
+return nil
+end
+local bp = player:FindFirstChild("Backpack")
+return scan(bp, false) or scan(player.Character, false) or scan(bp, true) or scan(player.Character, true)
+end
+function RC.setTotemStatus(text)
+if RC.totemStatus ~= text then
+RC.totemStatus = text
+if RC.refreshExtra then RC.refreshExtra() end
+end
+end
+function RC.toolNames()
+local names = {}
+local function add(container)
+if container then
+for _, tl in ipairs(container:GetChildren()) do
+if tl:IsA("Tool") then table.insert(names, tl.Name) end
+end
+end
+end
+add(player:FindFirstChild("Backpack"))
+add(player.Character)
+return names
+end
+function RC.digitKey(n)
+local names = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+return Enum.KeyCode[names[n]]
+end
+-- Слот хотбара вокруг найденной картинки: предок с кнопкой _Click (или названием SlotN)
+function RC.slotOf(d)
+local anc = d
+for _ = 1, 6 do
+if not anc or anc == playerGui then return nil end
+if anc:FindFirstChild("_Click") or string.match(anc.Name, "^Slot%d+$") then
+local digit = nil
+local digits = {}
+for _, x in ipairs(anc:GetDescendants()) do
+if x:IsA("TextLabel") then
+local okT, tx = pcall(function() return x.Text end)
+if okT and type(tx) == "string" and string.match(tx, "^%s*[1-9]%s*$") then
+table.insert(digits, tonumber(string.match(tx, "[1-9]")))
+end
+end
+end
+if #digits == 1 then digit = digits[1] end
+return anc, digit
+end
+anc = anc.Parent
+end
+return nil
+end
+-- Ищет слот тотема удачи в хотбаре: по картинке (если задана) или по названию/тексту
+function RC.findTotemSlot()
+local hb = playerGui:FindFirstChild("Hotbar")
+if not hb then return nil end
+local ability = hb:FindFirstChild("AbilityHolder")
+for _, d in ipairs(hb:GetDescendants()) do
+if not (ability and d:IsDescendantOf(ability)) then
+local match = false
+if LUCK_TOTEM_SLOT_ICON ~= "" and (d:IsA("ImageLabel") or d:IsA("ImageButton")) then
+local okI, img = pcall(function() return d.Image end)
+if okI and img == LUCK_TOTEM_SLOT_ICON then match = true end
+end
+if not match then
+local low = string.lower(d.Name)
+if d:IsA("TextLabel") or d:IsA("TextButton") then
+local okT, tx = pcall(function() return d.Text end)
+if okT and type(tx) == "string" then low = low .. " " .. string.lower(tx) end
+end
+if string.find(low, "luck", 1, true) and string.find(low, "totem", 1, true)
+and not string.find(low, "safe", 1, true) then
+match = true
+end
+end
+if match then
+local slot, digit = RC.slotOf(d)
+if slot then return slot, digit end
+end
+end
+end
+return nil
+end
+function RC.placeTotem()
+RC.totemBusy = true
+RC.totemPlacedAt = os.clock()  -- сразу фиксируем попытку, чтобы не ставить повторно
+local okAll, errAll = pcall(function()
+local ch = player.Character
+local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+local root = ch and ch:FindFirstChild("HumanoidRootPart")
+if not hum or not root then
+RC.totemPlacedAt = os.clock() - 840 + 30
+RC.setTotemStatus("нет персонажа")
+return
+end
+local prevTool = ch:FindFirstChildOfClass("Tool")
+local tool = RC.findLuckTotemTool()
+if tool then
+-- тотем лежит в рюкзаке как обычный предмет
+RC.setTotemStatus("1: " .. tool.Name)
+hum:EquipTool(tool)
+task.wait(0.4)
+if tool.Parent ~= ch then
+RC.totemPlacedAt = os.clock() - 840 + 30
+RC.setTotemStatus("2")
+return
+end
+else
+-- тотем в хотбаре игры: берём его, нажимая на слот (способы чередуются при повторных попытках)
+local slot, digit = RC.findTotemSlot()
+if not slot then
+RC.totemPlacedAt = os.clock() - 840 + 30
+warn("4: " .. table.concat(RC.toolNames(), ", "))
+RC.setTotemStatus("3")
+return
+end
+local clickBtn = slot:FindFirstChild("_Click") or (slot:IsA("GuiButton") and slot) or slot:FindFirstChildWhichIsA("GuiButton", true) or slot
+local method = RC.totemTries % 3
+RC.totemTries = RC.totemTries + 1
+if method == 2 and not digit then method = 0 end
+RC.setTotemStatus("5(способ " .. (method + 1) .. ")")
+if method == 0 then
+local c = clickBtn.AbsolutePosition + clickBtn.AbsoluteSize / 2
+sendScreenClickAt(c.X, c.Y + GuiService:GetGuiInset().Y)
+elseif method == 1 then
+if type(firesignal) == "function" then
+pcall(function() firesignal(clickBtn.MouseButton1Click) end)
+pcall(function() firesignal(clickBtn.Activated) end)
+else
+local c = clickBtn.AbsolutePosition + clickBtn.AbsoluteSize / 2
+sendScreenClickAt(c.X, c.Y + GuiService:GetGuiInset().Y)
+end
+else
+pcall(function()
+local key = RC.digitKey(digit)
+VirtualInputManager:SendKeyEvent(true, key, false, game)
+task.wait(0.05)
+VirtualInputManager:SendKeyEvent(false, key, false, game)
+end)
+end
+task.wait(0.6)
+tool = RC.findLuckTotemTool()  -- вдруг тотем теперь в руках как предмет
+end
+-- точка на земле под персонажем (чуть ближе к камере, чтобы луч попал в землю, а не в тело)
+local cam = workspace.CurrentCamera
+local params = RaycastParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = { ch }
+local res = workspace:Raycast(root.Position, Vector3.new(0, -80, 0), params)
+local ground = res and res.Position or (root.Position - Vector3.new(0, 3, 0))
+local toCam = cam.CFrame.Position - ground
+toCam = Vector3.new(toCam.X, 0, toCam.Z)
+if toCam.Magnitude > 0.1 then
+ground = ground + toCam.Unit * 6
+end
+local vp = cam.ViewportSize
+local sx, sy = vp.X / 2, vp.Y / 2
+local v, onScreen = cam:WorldToViewportPoint(ground)
+if onScreen and v.Z > 0 then
+sx, sy = v.X, v.Y
+end
+RC.setTotemStatus("6")
+local before = RC.visibleTimers()
+sendScreenClickAt(sx, sy)
+task.wait(1.3)
+-- появился значок баффа / новый таймер = тотем поставлен
+local placedOk = RC.totemActive()
+if not placedOk then
+for lbl, _ in pairs(RC.visibleTimers()) do
+if not before[lbl] then
+placedOk = true
+break
+end
+end
+end
+-- запасной вариант: если тотем так и не появился, активируем предмет в руках
+if not placedOk and tool and tool.Parent == ch then
+RC.setTotemStatus("7")
+pcall(function() tool:Activate() end)
+task.wait(1.0)
+placedOk = RC.totemActive()
+end
+-- возвращаем оружие
+pcall(function() hum:UnequipTools() end)
+task.wait(0.15)
+if prevTool and prevTool.Parent then
+pcall(function() hum:EquipTool(prevTool) end)
+end
+if placedOk then
+RC.totemTries = 0
+RC.setTotemStatus("8")
+elseif RC.totemTries >= 6 then
+RC.setTotemStatus("9")
+else
+RC.totemPlacedAt = os.clock() - 840 + 15  -- повтор через 15 сек другим способом
+RC.setTotemStatus("10")
+end
+end)
+if not okAll then
+warn("placeTotem error: " .. tostring(errAll))
+RC.setTotemStatus("ошибка: " .. tostring(errAll))
+end
+RC.totemBusy = false
+end
+task.spawn(function()
+while not isDestroyed do
+task.wait(0.5)
+if RC.totem then
+if not isRunning then
+RC.setTotemStatus("11")
+elseif not RC.totemBusy then
+local ch = player.Character
+local root = ch and ch:FindFirstChild("HumanoidRootPart")
+local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+if #STATIC_WAYPOINTS == 0 then
+RC.setTotemStatus("нет меток")
+elseif not root or not hum or hum.Health <= 0 or os.clock() < respawnPauseUntil then
+RC.setTotemStatus("жду персонажа")
+else
+local lastWp = STATIC_WAYPOINTS[#STATIC_WAYPOINTS]
+local dist = (root.Position - lastWp).Magnitude
+if dist > 40 then
+RC.setTotemStatus(string.format("12", math.floor(dist)))
+elseif RC.totemActive() then
+RC.setTotemStatus("13")
+elseif (os.clock() - RC.totemPlacedAt) <= 840 then
+RC.setTotemStatus("14")
+else
+RC.placeTotem()
+end
+end
+end
+else
+RC.setTotemStatus("")
 end
 end
 end)
@@ -1329,6 +1719,7 @@ VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Q, false, game)
 end)
 end
 local function performSafeAttack()
+if RC.totemBusy then return end
 local character = player.Character
 if not character then return end
 ensureWeaponEquipped()
@@ -1530,4 +1921,5 @@ end
 end
 task.wait(0.15)
 end
+end)
 end)
