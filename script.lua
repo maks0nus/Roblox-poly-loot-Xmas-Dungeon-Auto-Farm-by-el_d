@@ -252,8 +252,8 @@ local LANG = {
         reset_btn = "Сброс персонажа",
         potato_on = "Режим производительности: ВКЛ",
         potato_off = "Режим производительности: ВЫКЛ",
-        totem_on = "скоро",
-        totem_off = "скоро",
+        totem_on = "Авто тотем удачи: ВКЛ",
+        totem_off = "Авто тотем удачи: ВЫКЛ",
         speed = "Скорость полёта: ",
         time = "Время: ",
         runs = "Данжей: ",
@@ -271,8 +271,8 @@ local LANG = {
         reset_btn = "Reset character",
         potato_on = "Performance mode: ON",
         potato_off = "Performance mode: OFF",
-        totem_on = "SOON",
-        totem_off = "SOON",
+        totem_on = "Auto Luck Totem: ON",
+        totem_off = "Auto Luck Totem: OFF",
         speed = "Fly Speed: ",
         time = "Time: ",
         runs = "Runs: ",
@@ -1468,12 +1468,12 @@ local prevTool = ch:FindFirstChildOfClass("Tool")
 local tool = RC.findLuckTotemTool()
 if tool then
 -- тотем лежит в рюкзаке как обычный предмет
-RC.setTotemStatus("1: " .. tool.Name)
+RC.setTotemStatus("беру тотем: " .. tool.Name)
 hum:EquipTool(tool)
 task.wait(0.4)
 if tool.Parent ~= ch then
 RC.totemPlacedAt = os.clock() - 840 + 30
-RC.setTotemStatus("2")
+RC.setTotemStatus("не удалось взять в руки")
 return
 end
 else
@@ -1481,15 +1481,15 @@ else
 local slot, digit = RC.findTotemSlot()
 if not slot then
 RC.totemPlacedAt = os.clock() - 840 + 30
-warn("4: " .. table.concat(RC.toolNames(), ", "))
-RC.setTotemStatus("3")
+warn("Слот тотема удачи не найден. Предметы: " .. table.concat(RC.toolNames(), ", "))
+RC.setTotemStatus("слот тотема не найден")
 return
 end
 local clickBtn = slot:FindFirstChild("_Click") or (slot:IsA("GuiButton") and slot) or slot:FindFirstChildWhichIsA("GuiButton", true) or slot
 local method = RC.totemTries % 3
 RC.totemTries = RC.totemTries + 1
 if method == 2 and not digit then method = 0 end
-RC.setTotemStatus("5(способ " .. (method + 1) .. ")")
+RC.setTotemStatus("беру тотем (способ " .. (method + 1) .. ")")
 if method == 0 then
 local c = clickBtn.AbsolutePosition + clickBtn.AbsoluteSize / 2
 sendScreenClickAt(c.X, c.Y + GuiService:GetGuiInset().Y)
@@ -1530,7 +1530,7 @@ local v, onScreen = cam:WorldToViewportPoint(ground)
 if onScreen and v.Z > 0 then
 sx, sy = v.X, v.Y
 end
-RC.setTotemStatus("6")
+RC.setTotemStatus("нажимаю на землю")
 local before = RC.visibleTimers()
 sendScreenClickAt(sx, sy)
 task.wait(1.3)
@@ -1546,7 +1546,7 @@ end
 end
 -- запасной вариант: если тотем так и не появился, активируем предмет в руках
 if not placedOk and tool and tool.Parent == ch then
-RC.setTotemStatus("7")
+RC.setTotemStatus("нажимаю на предмет")
 pcall(function() tool:Activate() end)
 task.wait(1.0)
 placedOk = RC.totemActive()
@@ -1559,12 +1559,12 @@ pcall(function() hum:EquipTool(prevTool) end)
 end
 if placedOk then
 RC.totemTries = 0
-RC.setTotemStatus("8")
+RC.setTotemStatus("поставил ✓")
 elseif RC.totemTries >= 6 then
-RC.setTotemStatus("9")
+RC.setTotemStatus("не удалось (бафф не появился), больше не пробую")
 else
 RC.totemPlacedAt = os.clock() - 840 + 15  -- повтор через 15 сек другим способом
-RC.setTotemStatus("10")
+RC.setTotemStatus("не вышло, пробую другим способом")
 end
 end)
 if not okAll then
@@ -1578,7 +1578,7 @@ while not isDestroyed do
 task.wait(0.5)
 if RC.totem then
 if not isRunning then
-RC.setTotemStatus("11")
+RC.setTotemStatus("включи полёт")
 elseif not RC.totemBusy then
 local ch = player.Character
 local root = ch and ch:FindFirstChild("HumanoidRootPart")
@@ -1591,11 +1591,11 @@ else
 local lastWp = STATIC_WAYPOINTS[#STATIC_WAYPOINTS]
 local dist = (root.Position - lastWp).Magnitude
 if dist > 40 then
-RC.setTotemStatus(string.format("12", math.floor(dist)))
+RC.setTotemStatus(string.format("жду последнюю метку (до неё %d)", math.floor(dist)))
 elseif RC.totemActive() then
-RC.setTotemStatus("13")
+RC.setTotemStatus("тотем уже стоит")
 elseif (os.clock() - RC.totemPlacedAt) <= 840 then
-RC.setTotemStatus("14")
+RC.setTotemStatus("пробовал недавно")
 else
 RC.placeTotem()
 end
