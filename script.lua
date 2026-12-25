@@ -212,11 +212,12 @@ local HOLD_DURATION = 60            -- Максимальное время бо�
 local LOOT_DELAY = 0.5              -- Время сбора лута после смерти (сек)
 local WAYPOINT_WAIT_TIME = 3.5      -- (не используется) раньше: ожидание на точке
 local LAST_WAYPOINT_WAIT_TIME = 8   -- (не используется)
-local RC = { fallback = 0, cache = {}, at = 0, adv = 0, scale = 1, conns = {}, hpLabels = {}, potato = false, lastInvulAt = -100, attackAt = 0, curTarget = nil, hpChangeAt = 0, stuckSeconds = 7 }  -- stuckSeconds: сколько сек HP босса может стоять на месте, прежде чем персонаж убьёт себя  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
+local RC = { fallback = 0, cache = {}, at = 0, adv = 0, scale = 1, conns = {}, hpLabels = {}, potato = false, cannonEnabled = false, cannonBusy = false, cannonHandled = false, cannonStatus = "", curIsNutcracker = false, lastInvulAt = -100, cannonAttempts = 0, cannonJustFinished = false, cannonLastSuccessAt = -1e9, invulActive = false, invulStartedAt = -1e9, attackAt = 0, curTarget = nil, hpChangeAt = 0, stuckSeconds = 7 }  -- stuckSeconds: сколько сек HP босса может стоять на месте, прежде чем персонаж убьёт себя  -- fallback: 0 = ждать только надпись "Room cleared!". Если >0 — запасной таймер (сек), чтобы не зависнуть
 local ABILITY_INTERVAL = 1.05       -- Интервал нажатия способности Q в бою (сек)
 local SAVE_FILE_NAME = "xmas_dungeon_config_final.json"
 
 -- Вшитые координаты маршрута
+local CANNON_WAYPOINT = Vector3.new(-39180.4, 903.1, 41984.4)  -- точка у пушки (снятие неуязвимости Щелкунчика на 66-67% HP)
 local STATIC_WAYPOINTS = {
     Vector3.new(-39848.7, 903.1, 42004.2),
     Vector3.new(-39705.4, 903.1, 41996.3),
@@ -250,6 +251,8 @@ local LANG = {
         reset_btn = "Сброс персонажа",
         potato_on = "Режим производительности: ВКЛ",
         potato_off = "Режим производительности: ВЫКЛ",
+        cannon_on = "Авто пушка: ВКЛ",
+        cannon_off = "Авто пушка: ВЫКЛ",
         speed = "Скорость полёта: ",
         time = "Время: ",
         runs = "Данжей: ",
@@ -267,6 +270,8 @@ local LANG = {
         reset_btn = "Reset character",
         potato_on = "Performance mode: ON",
         potato_off = "Performance mode: OFF",
+        cannon_on = "Auto cannon: ON",
+        cannon_off = "Auto cannon: OFF",
         speed = "Fly Speed: ",
         time = "Time: ",
         runs = "Runs: ",
@@ -573,11 +578,34 @@ potatoBtn.MouseButton1Click:Connect(function()
 RC.setPotato(not RC.potato)
 if RC.save then RC.save() end
 end)
+local cannonBtn = Instance.new("TextButton")
+cannonBtn.Size = UDim2.new(1, -24, 0, 32)
+cannonBtn.Position = UDim2.new(0, 12, 0, 138)
+cannonBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+cannonBtn.Font = Enum.Font.GothamBold
+cannonBtn.TextSize = 12
+cannonBtn.TextWrapped = true
+cannonBtn.Parent = frame
+local cannonCorner = Instance.new("UICorner")
+cannonCorner.CornerRadius = UDim.new(0, 6)
+cannonCorner.Parent = cannonBtn
+cannonBtn.MouseButton1Click:Connect(function()
+RC.cannonEnabled = not RC.cannonEnabled
+RC.refreshExtra()
+if RC.save then RC.save() end
+end)
 local uiScale = Instance.new("UIScale")
 uiScale.Scale = RC.scale
 uiScale.Parent = frame
 function RC.refreshExtra()
 resetBtn.Text = t("reset_btn")
+if RC.cannonEnabled then
+cannonBtn.Text = t("cannon_on") .. ((RC.cannonStatus ~= "") and ("\n" .. RC.cannonStatus) or "")
+cannonBtn.BackgroundColor3 = Color3.fromRGB(70, 150, 80)
+else
+cannonBtn.Text = t("cannon_off")
+cannonBtn.BackgroundColor3 = Color3.fromRGB(85, 85, 95)
+end
 if RC.potato then
 potatoBtn.Text = t("potato_on")
 potatoBtn.BackgroundColor3 = Color3.fromRGB(70, 150, 80)
@@ -783,6 +811,7 @@ autoAbility = autoAbilityEnabled,
 lang = currentLang,
 menuScale = RC.scale,
 potato = RC.potato,
+cannonEnabled = RC.cannonEnabled,
 }
 writefile(SAVE_FILE_NAME, HttpService:JSONEncode(dataToSave))
 end)
@@ -808,6 +837,9 @@ if type(decoded.menuScale) == "number" then
 RC.scale = math.clamp(decoded.menuScale, 0.5, 1.3)
 end
 refreshAllLocalization()
+if type(decoded.cannonEnabled) == "boolean" then
+RC.cannonEnabled = decoded.cannonEnabled
+end
 if decoded.potato == true and RC.setPotato then
 RC.setPotato(true)
 end
@@ -1221,7 +1253,10 @@ found = true
 local okT, txt = pcall(function() return lbl.Text end)
 if okT and type(txt) == "string" then
 local n = tonumber(string.match(txt, "^%s*(%d+%.?%d*)%s*%%%s*$"))
-if n then pct = n end
+if n then
+pct = n
+RC.lastBossPct = n
+end
 end
 end
 end
@@ -1326,6 +1361,143 @@ task.wait(0.02)
 VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 end)
 end
+-- ===== Авто пушка (снятие неуязвимости Щелкунчика на ~66-67% HP) =====
+function RC.setCannonStatus(text)
+if RC.cannonStatus ~= text then
+RC.cannonStatus = text
+if RC.refreshExtra then RC.refreshExtra() end
+end
+end
+local function sendMouseMoveTo(x, y)
+pcall(function()
+VirtualInputManager:SendMouseMoveEvent(x, y, game)
+end)
+end
+function RC.doCannon()
+RC.cannonBusy = true
+local success = false
+local okAll, errAll = pcall(function()
+local ch = player.Character
+local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+if not hum or hum.Health <= 0 then
+RC.setCannonStatus("нет персонажа")
+return
+end
+RC.setCannonStatus("лечу к пушке")
+local savedSpeed = currentFlySpeed
+currentFlySpeed = 50 -- медленнее, чтобы не проносило мимо пушки
+local arrived = smoothFlyTo(CANNON_WAYPOINT, function()
+return not RC.cannonEnabled
+end)
+currentFlySpeed = savedSpeed
+if not arrived then
+RC.setCannonStatus("не долетел до пушки")
+return
+end
+RC.setCannonStatus("жду подсказку E")
+local gui = nil
+local waitStart = os.clock()
+local lastPress = 0
+while os.clock() - waitStart < 16 do
+gui = playerGui:FindFirstChild("NutcrackerCannonGun")
+if gui and isGuiActuallyVisible(gui) then break end
+gui = nil
+-- нажимаем E не один раз, а повторно, пока не появится подсказка/само окно прицела
+if os.clock() - lastPress > 0.4 then
+lastPress = os.clock()
+RC.setCannonStatus("нажимаю E")
+pressLootKey() -- та же клавиша E, что и для подбора лута/интеракции
+end
+task.wait(0.1)
+end
+if not gui then
+RC.setCannonStatus("пушка не открылась")
+return
+end
+RC.setCannonStatus("целюсь")
+local aimStart = os.clock()
+local lastClick = 0
+while os.clock() - aimStart < 20 do
+gui = playerGui:FindFirstChild("NutcrackerCannonGun")
+if not gui or not isGuiActuallyVisible(gui) then
+RC.setCannonStatus("готово ✓")
+success = true
+break
+end
+local crosshair = gui:FindFirstChild("Crosshair")
+local lead = gui:FindFirstChild("Lead")
+if not crosshair or not lead then
+task.wait(0.1)
+else
+local crossCenter = crosshair.AbsolutePosition + crosshair.AbsoluteSize / 2
+local leadCenter = lead.AbsolutePosition + lead.AbsoluteSize / 2
+local err = leadCenter - crossCenter
+local mouseLoc = UserInputService:GetMouseLocation()
+local newPos = mouseLoc + err * 0.7
+sendMouseMoveTo(newPos.X, newPos.Y)
+task.wait(0.03)
+-- перечитываем после движения мыши, чтобы оценить реальную точность
+crosshair = gui:FindFirstChild("Crosshair")
+if crosshair then
+crossCenter = crosshair.AbsolutePosition + crosshair.AbsoluteSize / 2
+err = leadCenter - crossCenter
+end
+local threshold = math.max(4, (lead.AbsoluteSize.X - crosshair.AbsoluteSize.X) / 2 * 0.6)
+if err.Magnitude <= threshold and (os.clock() - lastClick) > 0.35 then
+lastClick = os.clock()
+sendScreenClickAt(crossCenter.X, crossCenter.Y)
+end
+end
+end
+if os.clock() - aimStart >= 20 then
+RC.setCannonStatus("не успел (таймаут)")
+end
+end)
+if not okAll then
+warn("doCannon error: " .. tostring(errAll))
+RC.setCannonStatus("ошибка: " .. tostring(errAll))
+end
+RC.cannonBusy = false
+RC.cannonJustFinished = true
+return success
+end
+task.spawn(function()
+while not isDestroyed do
+task.wait(0.25)
+if isRunning and RC.cannonEnabled and not RC.cannonBusy then
+local invul = RC.anyInvul()
+if invul then
+if not RC.invulActive then
+RC.invulActive = true
+RC.invulStartedAt = os.clock()
+end
+else
+RC.invulActive = false
+end
+-- короткая вспышка неуязвимости (~1 сек, например реакция на удар) не считается —
+-- нужна неуязвимость, которая держится хотя бы 2 секунды подряд
+local sustainedInvul = RC.invulActive and (os.clock() - RC.invulStartedAt) >= 2
+local pctOk = type(RC.lastBossPct) == "number" and RC.lastBossPct >= 60 and RC.lastBossPct <= 72
+local cooldownOk = (os.clock() - RC.cannonLastSuccessAt) > 25
+if sustainedInvul and RC.curIsNutcracker and pctOk and cooldownOk and not RC.cannonHandled and RC.cannonAttempts < 3 then
+-- стираем запомненный % HP: пока идёт неуязвимость, текст "INVULNERABLE" не даёт обновить
+-- процент, и старое число иначе могло бы ошибочно сойти за "новую" подходящую фазу
+RC.lastBossPct = nil
+local ok = RC.doCannon()
+if ok then
+RC.cannonHandled = true
+RC.cannonLastSuccessAt = os.clock()
+else
+RC.cannonAttempts = RC.cannonAttempts + 1
+end
+elseif not invul then
+RC.cannonHandled = false
+RC.cannonAttempts = 0
+RC.setCannonStatus("")
+end
+end
+end
+end)
 -- Кнопка способности на экране (на телефонах нет клавиши Q): PlayerGui.Hotbar.AbilityHolder.UseButton
 function RC.findAbilityButton()
 local hb = playerGui:FindFirstChild("Hotbar")
@@ -1461,6 +1633,9 @@ local initialPos = startMobPos + Vector3.new(0, mobHeightOffset, 0)
 local arrived = smoothFlyTo(initialPos, function()
 return not isMobAlive(targetMob)
 end)
+if RC.cannonStatus == "возвращаюсь к боссу" then
+RC.setCannonStatus(arrived and "" or "не долетел обратно, пробую снова")
+end
 if arrived then
 local startTime = os.clock()
 local lastActionTime = 0
@@ -1473,8 +1648,18 @@ if minion then
 break
 end
 end
-RC.attackAt = os.clock()
 RC.curTarget = targetMob
+RC.curIsNutcracker = isNutcracker
+if RC.cannonBusy then
+task.wait(0.1)
+continue
+end
+if RC.cannonJustFinished then
+RC.cannonJustFinished = false
+RC.setCannonStatus("возвращаюсь к боссу")
+break
+end
+RC.attackAt = os.clock()
 local curChar = player.Character
 local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
 local rootPart = curChar and curChar:FindFirstChild("HumanoidRootPart")
